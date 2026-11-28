@@ -91,8 +91,9 @@ async function collectNames(root, found, parser, signal) {
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
-  } catch {
-    return
+  } catch (error) {
+    if (error.code === 'ENOENT') return
+    throw error
   }
   for (const entry of entries) {
     if (entry.name === '.system') continue
@@ -105,7 +106,9 @@ async function collectNames(root, found, parser, signal) {
       // ignored by DSH, and a valid file may declare a different name.
       const definition = await parser.get({ locator: { path }, provider: name, source: 'custom' }, { signal })
       if (definition !== undefined) found.add(definition.name)
-    } catch { /* unreadable entry — ignore */ }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
     signal?.throwIfAborted()
   }
 }
@@ -115,7 +118,8 @@ async function collectNames(root, found, parser, signal) {
  * the names this plugin must NOT re-register (dedup against junction
  * deployments and any other local copy).
  */
-export async function existingSkillNames(cwd, ctx = { logger: console, get: () => undefined }, signal) {
+async function observeExistingSkills(cwd, ctx = { logger: console, get: () => undefined }, signal) {
+  signal?.throwIfAborted()
   const found = new Set()
   const roots = [
     join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'skills'),
@@ -132,11 +136,26 @@ export async function existingSkillNames(cwd, ctx = { logger: console, get: () =
     includeDefaultRoots: false, watch: false,
   })
   try {
-    for (const root of roots) await collectNames(root, found, parser, signal)
-    return found
+    let complete = true
+    for (const root of roots) {
+      signal?.throwIfAborted()
+      try {
+        await collectNames(root, found, parser, signal)
+      } catch (error) {
+        signal?.throwIfAborted()
+        ctx.logger.warn(`agent-useful-skills local skill discovery failed: ${String(error)}`)
+        complete = false
+      }
+    }
+    signal?.throwIfAborted()
+    return { names: found, complete }
   } finally {
     lifecycle.abort()
   }
+}
+
+export async function existingSkillNames(cwd, ctx, signal) {
+  return (await observeExistingSkills(cwd, ctx, signal)).names
 }
 
 /**
@@ -156,6 +175,7 @@ export class AgentUsefulSkillsProvider extends FileSystemSkillProvider {
   }
 
   async list(options) {
+    options.signal?.throwIfAborted()
     let output
     try {
       output = await super.list(options)
@@ -164,21 +184,23 @@ export class AgentUsefulSkillsProvider extends FileSystemSkillProvider {
       this.ctx.logger.warn(`agent-useful-skills provider list failed: ${String(error)}`)
       return { candidates: [], complete: false }
     }
+    options.signal?.throwIfAborted()
     const candidates = Array.isArray(output) ? output : output.candidates
     const complete = Array.isArray(output) ? true : output.complete
-    const existing = await existingSkillNames(options.cwd, this.ctx, options.signal)
+    const existing = await observeExistingSkills(options.cwd, this.ctx, options.signal)
     const visible = candidates
       // Manual-only skills in active roots remain user-loadable; archived
       // skills are outside these roots. The host applies invocation policy.
       .filter((candidate) => DEFAULT_SKILL_NAMES.includes(candidate.name) || candidate.invocation.modelInvocable === false)
-      .filter((candidate) => !existing.has(candidate.name))
+      .filter((candidate) => !existing.names.has(candidate.name))
       .map((candidate) => ({
         ...candidate,
         rank: FALLBACK_RANK,
         provider: name,
         source: PROVIDER_SOURCE,
       }))
-    return { candidates: visible, complete }
+    options.signal?.throwIfAborted()
+    return { candidates: visible, complete: complete && existing.complete }
   }
 }
 

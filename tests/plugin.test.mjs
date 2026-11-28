@@ -165,6 +165,62 @@ test('invalid or differently named local files do not hide the packaged fallback
   }
 })
 
+test('local parser failures keep fallback visible and discovery incomplete', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'aus-local-failure-'))
+  const savedHome = process.env.DSH_HOME
+  const savedAgents = process.env.DSH_AGENTS_HOME
+  process.env.DSH_HOME = temp
+  process.env.DSH_AGENTS_HOME = join(temp, 'agents')
+  try {
+    const directory = join(temp, 'skills', 'storage-analyzer')
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, 'SKILL.md'), 'temporarily locked file')
+    t.mock.method(FileSystemSkillProvider.prototype, 'list', async () => [{ name: 'storage-analyzer' }])
+    t.mock.method(FileSystemSkillProvider.prototype, 'get', async () => { throw Object.assign(new Error('busy skill'), { code: 'EBUSY' }) })
+    const provider = new AgentUsefulSkillsProvider(context(), control())
+    const output = await provider.list({ cwd: temp })
+    assert.equal(output.complete, false)
+    assert.equal(output.candidates[0].name, 'storage-analyzer')
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    if (savedAgents === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = savedAgents
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('late cancellation propagates even when no local entries are scanned', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'aus-cancel-'))
+  const savedHome = process.env.DSH_HOME
+  const savedAgents = process.env.DSH_AGENTS_HOME
+  process.env.DSH_HOME = temp
+  process.env.DSH_AGENTS_HOME = join(temp, 'agents')
+  t.after(async () => {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    if (savedAgents === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = savedAgents
+    await rm(temp, { recursive: true, force: true })
+  })
+  const controller = new AbortController()
+  const reason = new Error('cancelled after packaged discovery')
+  t.mock.method(FileSystemSkillProvider.prototype, 'list', async () => {
+    controller.abort(reason)
+    return []
+  })
+  const provider = new AgentUsefulSkillsProvider(context(), control())
+  await assert.rejects(provider.list({ signal: controller.signal }), (error) => error === reason)
+})
+
+test('pre-aborted discovery rejects with the real installed provider', async () => {
+  const controller = new AbortController()
+  const reason = new Error('already cancelled')
+  controller.abort(reason)
+  const provider = new AgentUsefulSkillsProvider(context(), control())
+  await assert.rejects(provider.list({ signal: controller.signal }), (error) => error === reason)
+})
+
 test('host packages are optional peers with a reproducible development version', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const key = '@deepseek-ai/dsh-skill-filesystem'
