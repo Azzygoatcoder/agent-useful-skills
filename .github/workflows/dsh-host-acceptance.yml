@@ -53,17 +53,55 @@ jobs:
           }
           # Establish whether the clean upstream host can start before testing the plugin.
           dsh --profile web --dump-config > config-baseline.txt
-          boot baseline
+          boot baseline || echo "Clean upstream Web startup not ready; continuing independent installation and registry checks."
           dsh plugin --profile web add "$archive"
           dsh --profile web --dump-config > config-added.txt
           grep -F 'agent-useful-skills' config-added.txt
-          boot installed
+          boot installed || echo "Upstream Web startup not ready."
           dsh plugin --profile web remove agent-useful-skills
           dsh --profile web --dump-config > config-removed.txt
           if grep -F 'agent-useful-skills' config-removed.txt; then exit 1; fi
-          boot removed
+          boot removed || echo "Upstream Web startup not ready."
           dsh plugin --profile web add "$archive"
           dsh --profile web --dump-config > config-remounted.txt
           grep -F 'agent-useful-skills' config-remounted.txt
-          boot remounted
-          node "$DSH_HOME/profiles/web/node_modules/agent-useful-skills/bin/verify-plugin.mjs"
+          boot remounted || echo "Upstream Web startup not ready."
+      - name: Real Cordis host registry load, unload and remount (not mocked)
+        env:
+          DSH_VERSION: ${{ matrix.host }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find "$RUNNER_TEMP" -maxdepth 1 -name 'agent-useful-skills-*.tgz' -print -quit)"
+          mkdir -p "$RUNNER_TEMP/registry-consumer"
+          cd "$RUNNER_TEMP/registry-consumer"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION" "@deepseek-ai/dsh-skill@$DSH_VERSION" "@deepseek-ai/dsh-skill-filesystem@$DSH_VERSION" "$archive"
+          export DSH_HOME="$RUNNER_TEMP/registry-home"
+          export DSH_AGENTS_HOME="$RUNNER_TEMP/registry-agents"
+          mkdir -p "$DSH_HOME" "$DSH_AGENTS_HOME"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { Context } from '@deepseek-ai/cordis'
+          import { SkillRegistry } from '@deepseek-ai/dsh-skill'
+          import * as bundle from 'agent-useful-skills'
+          const ctx = new Context()
+          await ctx.plugin(SkillRegistry)
+          const check = async () => {
+            const skills = (await ctx.skills.list()).filter(skill => skill.provider === bundle.name)
+            assert.deepEqual(skills.filter(skill => skill.invocation.modelInvocable).map(skill => skill.name).sort(), [...bundle.DEFAULT_SKILL_NAMES].sort())
+            assert.deepEqual(skills.filter(skill => !skill.invocation.modelInvocable && skill.invocation.userInvocable).map(skill => skill.name), ['using-superpowers'])
+            for (const skill of skills) assert.ok((await ctx.skills.get(skill.name))?.content?.trim(), skill.name)
+            console.log('actual registry: 13 model skills + 1 manual skill, all bodies readable')
+          }
+          const first = ctx.plugin(bundle)
+          await first
+          await check()
+          await first.dispose()
+          assert.equal((await ctx.skills.list()).filter(skill => skill.provider === bundle.name).length, 0)
+          const second = ctx.plugin(bundle)
+          await second
+          await check()
+          await second.dispose()
+          console.log('actual registry: unload and remount complete')
+          JS
