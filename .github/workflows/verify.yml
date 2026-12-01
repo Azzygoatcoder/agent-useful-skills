@@ -105,3 +105,23 @@ jobs:
           python tests/make_dsh_home.py $dshHome
           $env:DSH_HOME = $dshHome
           pwsh -NoProfile -File bin/redeploy-skills.ps1 -Check
+
+  plugin-compat:
+    name: plugin (${{ matrix.os }} / provider ${{ matrix.provider }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        provider: ["0.1.1-rc.2", "0.2.2-rc.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install the selected host provider
+        run: npm install --no-save --no-audit --no-fund @deepseek-ai/dsh-skill-filesystem@${{ matrix.provider }}
+      - name: Provider lifecycle, invocation policy and skill-body contracts
+        run: npm test
+      - name: Pack and verify an isolated consumer
+        run: npm run test:pack
