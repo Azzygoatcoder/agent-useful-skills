@@ -12,10 +12,10 @@
 //     skills via junctions keeps its copies and nothing duplicates.
 //  2. Remaining candidates carry rank 700, BELOW every standard root rank
 //     (project 100/200, runtime 250, custom 300, user 400/500, bundled 600),
-//     so any other registration of the same name wins by priority.
+//     so another registration of the same name in that layer wins by priority.
 //     The plugin's copies only surface where nothing else provides the name.
-//  3. apply() is safe to mount twice in one process: the provider name is
-//     registered once; a second registration attempt only warns.
+//  3. apply() is idempotent within one context; independent contexts register
+//     independently, and disposal permits a clean remount.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { access, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -87,24 +87,29 @@ export async function findProjectRoot(cwd) {
   }
 }
 
-async function collectNames(root, found) {
+async function collectNames(root, found, parser, signal) {
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
-  } catch {
-    return
+  } catch (error) {
+    if (error.code === 'ENOENT') return
+    throw error
   }
   for (const entry of entries) {
     if (entry.name === '.system') continue
     const full = join(root, entry.name)
     try {
       const info = await stat(full)
-      if (info.isDirectory()) {
-        if (existsSync(join(full, 'SKILL.md'))) found.add(entry.name)
-      } else if (entry.name.endsWith('.md')) {
-        found.add(entry.name.slice(0, -3))
-      }
-    } catch { /* unreadable entry — ignore */ }
+      const path = info.isDirectory() ? join(full, 'SKILL.md') : entry.name.endsWith('.md') ? full : undefined
+      if (path === undefined || !existsSync(path)) continue
+      // Directory names are not skill identities: malformed frontmatter is
+      // ignored by DSH, and a valid file may declare a different name.
+      const definition = await parser.get({ locator: { path }, provider: name, source: 'custom' }, { signal })
+      if (definition !== undefined) found.add(definition.name)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    signal?.throwIfAborted()
   }
 }
 
@@ -113,7 +118,8 @@ async function collectNames(root, found) {
  * the names this plugin must NOT re-register (dedup against junction
  * deployments and any other local copy).
  */
-export async function existingSkillNames(cwd) {
+async function observeExistingSkills(cwd, ctx = { logger: console, get: () => undefined }, signal) {
+  signal?.throwIfAborted()
   const found = new Set()
   const roots = [
     join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'skills'),
@@ -125,8 +131,31 @@ export async function existingSkillNames(cwd) {
       roots.push(join(project, '.dsh', 'skills'), join(project, '.agents', 'skills'))
     }
   }
-  for (const root of roots) await collectNames(root, found)
-  return found
+  const lifecycle = new AbortController()
+  const parser = new FileSystemSkillProvider(ctx, { signal: lifecycle.signal, invalidate() {} }, {
+    includeDefaultRoots: false, watch: false,
+  })
+  try {
+    let complete = true
+    for (const root of roots) {
+      signal?.throwIfAborted()
+      try {
+        await collectNames(root, found, parser, signal)
+      } catch (error) {
+        signal?.throwIfAborted()
+        ctx.logger.warn(`agent-useful-skills local skill discovery failed: ${String(error)}`)
+        complete = false
+      }
+    }
+    signal?.throwIfAborted()
+    return { names: found, complete }
+  } finally {
+    lifecycle.abort()
+  }
+}
+
+export async function existingSkillNames(cwd, ctx, signal) {
+  return (await observeExistingSkills(cwd, ctx, signal)).names
 }
 
 /**
@@ -146,42 +175,44 @@ export class AgentUsefulSkillsProvider extends FileSystemSkillProvider {
   }
 
   async list(options) {
+    options.signal?.throwIfAborted()
     let output
     try {
       output = await super.list(options)
     } catch (error) {
+      if (options.signal?.aborted) throw error
       this.ctx.logger.warn(`agent-useful-skills provider list failed: ${String(error)}`)
-      return { candidates: [], complete: true }
+      return { candidates: [], complete: false }
     }
+    options.signal?.throwIfAborted()
     const candidates = Array.isArray(output) ? output : output.candidates
     const complete = Array.isArray(output) ? true : output.complete
-    const existing = await existingSkillNames(options.cwd)
+    const existing = await observeExistingSkills(options.cwd, this.ctx, options.signal)
     const visible = candidates
-      .filter((candidate) => DEFAULT_SKILL_NAMES.includes(candidate.name))
-      .filter((candidate) => !existing.has(candidate.name))
+      // Manual-only skills in active roots remain user-loadable; archived
+      // skills are outside these roots. The host applies invocation policy.
+      .filter((candidate) => DEFAULT_SKILL_NAMES.includes(candidate.name) || candidate.invocation.modelInvocable === false)
+      .filter((candidate) => !existing.names.has(candidate.name))
       .map((candidate) => ({
         ...candidate,
         rank: FALLBACK_RANK,
         provider: name,
         source: PROVIDER_SOURCE,
       }))
-    return { candidates: visible, complete }
+    options.signal?.throwIfAborted()
+    return { candidates: visible, complete: complete && existing.complete }
   }
 }
 
-let provider = null
+const mountedContexts = new WeakSet()
 
 export function apply(ctx) {
-  if (provider !== null) return
-  try {
-    ctx.skills.registerProvider((control) => {
-      provider = new AgentUsefulSkillsProvider(ctx, control)
-      return provider
-    })
-    ctx.effect(() => () => {
-      provider = null
-    })
-  } catch (error) {
-    ctx.logger.warn(`agent-useful-skills: provider is already registered — duplicate mount ignored (${String(error)})`)
-  }
+  if (mountedContexts.has(ctx)) return
+  // registerProvider owns provider teardown. Only mark a successful mount;
+  // registry errors must reach the host rather than masquerade as duplicates.
+  ctx.skills.registerProvider((control) => new AgentUsefulSkillsProvider(ctx, control))
+  mountedContexts.add(ctx)
+  ctx.effect(() => () => {
+    mountedContexts.delete(ctx)
+  })
 }

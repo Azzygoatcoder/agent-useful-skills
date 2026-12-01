@@ -8,18 +8,20 @@
 
 ## 第一步：本地跑一遍门禁
 
-CI 的每一步都能在本地原样复现，且**全部离线**（不调 LLM/MCP，不需要密钥）：
+CI 的检查命令可在本地复现：技能内容检查不调 LLM/MCP、无需密钥；依赖安装和真实发布包消费测试可能访问包仓库。
 
 ```bash
 python -m compileall -q bin tests
 python bin/check_skills.py --strict          # 最常红的一条
 python tests/test_bin_contracts.py
-npm install --no-audit --no-fund && node bin/verify-plugin.mjs
+npm install --no-audit --no-fund
+npm test
+npm run test:pack
 python bin/export_diagram.py --check plugins/code-security-skills/assets/audit-workflow.html
 python bin/check_external.py
 ```
 
-完整清单（含 Windows 上的部署校验）与四组合矩阵见 [README](README.md) 的「CI」一节。
+完整清单（含 Windows 上的部署校验）与 Python / DSH provider 矩阵见 [README](README.md) 的「CI」一节。
 
 ## 规则 → 权威文档
 
@@ -57,7 +59,7 @@ python bin/check_external.py
 ## 我不太会合的东西
 
 - 纯格式化的全仓库重排（diff 噪音 > 收益，且会打断 `git blame`）
-- 新增一个和现有技能高度重叠的技能 —— 本仓库刚从 27 个精简到 12 个，
+- 新增一个和现有技能高度重叠的技能 —— 本仓库从 27 个精简到 13 个默认技能，
   合并的理由见 [`archive/`](archive/) 里各目录的 `README.md`
 - 引入"第二份真相"的结构（例如把审计结论同时写成 Markdown 与 JSON，再写校验器保证两者一致）——
   `code-security-audit` 明确**未采纳**这类设计，理由见其自进化日志

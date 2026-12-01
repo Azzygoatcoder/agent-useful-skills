@@ -159,26 +159,31 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\.dsh\skills\paper-reading" -
 dsh plugin --profile web add github:Azzygoatcoder/agent-useful-skills
 ```
 
-- 插件按 `skills.manifest.json` 注册**默认技能清单**（当前 12 个）；仓库中其余单层技能保留为归档/可选，不默认注册（与 redeploy-skills.ps1 同一份清单契约）
-- **去重契约**：已通过 junction 部署在 `~/.dsh/skills`（或项目 `.dsh/skills`）的技能名会被插件自动跳过，本地在用的副本优先，不会重复注册；全新机器才会获得插件自带的默认技能
-- **默认清单（12）**：`test-driven-development`、`systematic-debugging`、`verification-before-completion`、`subagent-driven-development`、`figure-drawing`、`paper-reading`、`paper-writing`、`office-tools`、`storage-analyzer`、`code-security-audit`、`security-fix-skill`、`dev-workflow`
+- 插件按 `skills.manifest.json` 注册**默认技能清单**（当前 13 个模型可调用技能，另保留手动技能）；仓库中其余单层技能保留为归档/可选，不默认注册（与 redeploy-skills.ps1 同一份清单契约）
+- **去重契约**：已通过 junction 部署在 `~/.dsh/skills`（或项目 `.dsh/skills`）且能通过官方解析器读取的技能名会被插件自动跳过，本地有效副本优先；损坏文件或 frontmatter 中的异名条目保留插件 fallback；全新机器才会获得插件自带的默认技能
+- **默认清单（13）**：`test-driven-development`、`systematic-debugging`、`verification-before-completion`、`subagent-driven-development`、`figure-drawing`、`paper-reading`、`paper-writing`、`office-tools`、`md-format-fixer`、`storage-analyzer`、`code-security-audit`、`security-fix-skill`、`dev-workflow`
 - **刻意不占 catalog**：`using-superpowers`（元纪律，`disable-model-invocation: true`）——仍可手动调用，但不参与模型自动触发（它的 description 是"任何对话开始时"）。`verify-plugin.mjs` 会断言该字段存在，防止静默失效
-- **归档默认不注册（15）**：`brainstorming`、`writing-plans`、`dispatching-parallel-agents`、`finishing-a-development-branch`、`using-git-worktrees`、`requesting-code-review`、`receiving-code-review`、`writing-skills`、`self-evolve`（原 meta/流程类）；以及合并掉的 `audit`、`reaudit`（→ `code-security-audit`）、`issue-skill`、`pr-skill`、`release-skill`、`review-skill`（→ `dev-workflow`）。目录都在 `archive/`，每个附 `README.md` 说明合并原因与原件，如需要可在 `skills.manifest.json` 中加回
-- 白盒自检：`node bin/verify-plugin.mjs`（需仓库根 `node_modules/@deepseek-ai/dsh-skill-filesystem` 可解析，见 `verify-plugin.mjs` 头部注释）
+- **归档默认不注册（15）**：`brainstorming`、`writing-plans`、`dispatching-parallel-agents`、`finishing-a-development-branch`、`using-git-worktrees`、`requesting-code-review`、`receiving-code-review`、`writing-skills`、`self-evolve`（原 meta/流程类）；以及合并掉的 `audit`、`reaudit`（→ `code-security-audit`）、`issue-skill`、`pr-skill`、`release-skill`、`review-skill`（→ `dev-workflow`）。目录都在源码仓库的 `archive/`，不包含在插件发布包中；每个附 `README.md` 说明合并原因与原件，如需恢复，应先将技能移回活动技能根，再加入 `skills.manifest.json`
+- **宿主适配**：支持原有 DSH `^0.1.1-rc.1` 与 `^0.2.2-rc.1` 两条版本线。运行时通过 optional peer 复用宿主的 `@deepseek-ai/dsh-skill-filesystem`，不再安装一份旧宿主依赖；源码开发用固定的 `0.2.2-rc.1` devDependency。无 DSH 宿主的独立消费者需自行安装该 peer
+- **生命周期**：同一 context 重复挂载保持幂等；不同 context 分别注册，卸载后可重新挂载。真实注册错误向宿主抛出；临时发现失败返回 `complete: false`，取消请求继续向上传播
+- 白盒自检：`npm install --no-audit --no-fund && npm test`（覆盖生命周期回归、去重、候选形状及全部 14 项技能正文）；已安装插件可单独运行 `node bin/verify-plugin.mjs`
+- 发布包自检：`npm run test:pack`（也支持 `pnpm run test:pack`），打包后在临时消费者中安装、验证 13 项模型技能 + 1 项手动技能，并确认测试与归档目录未混入发布包；临时目录自动清理。依赖安装可能访问 registry，行为检查不调用模型/MCP
 
 ## CI（`.github/workflows/verify.yml`）
 
 上面这些门禁在 CI 上自动跑，**四个组合**：`ubuntu` / `windows` × Python `3.9` / `3.11`。
 （3.9 是 `pyproject.toml` 声明的 `requires-python` 下限——声明了下限就该被真实检验。）
+插件另有 `ubuntu` / `windows` × provider `0.1.1-rc.2` / `0.2.2-rc.1` 四组合，在 Node 22 上执行回归与真实发布包消费测试。
 
-每一步都能在本地原样复现，且**全部离线**（不调 LLM/MCP，不需要密钥）：
+每一步都能在本地原样复现；检查不调 LLM/MCP、不需要密钥，npm 依赖安装及发布包消费测试可能访问 registry：
 
 ```bash
 python -m compileall -q bin tests              # 语法（按 matrix 的 Python 版本）
 python bin/check_skills.py --strict            # DSH 契约 / 清单 / 交叉引用 / 插件版本 / 配图漂移
 python tests/test_bin_contracts.py             # review 截断契约 + 审计 --reason 往返
 npm install --no-audit --no-fund
-node bin/verify-plugin.mjs                     # 注册契约 / 去重 / 候选形状
+npm test                                       # 生命周期 / 去重 / 全部技能正文
+npm run test:pack                               # 真实发布包安装与消费验证
 python bin/export_diagram.py --check <图源.html> ...   # 配图派生是否同步
 pwsh bin/redeploy-skills.ps1 -Check            # 部署完整性（CI 先造 DSH_HOME，见 tests/make_dsh_home.py）
 ```
