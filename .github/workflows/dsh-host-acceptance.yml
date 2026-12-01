@@ -1,0 +1,65 @@
+name: DSH host acceptance
+"on":
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ["0.1.1-rc.2", "0.2.2-rc.1"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install host tooling
+        env:
+          DSH_VERSION: ${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          npm install -g --no-audit --no-fund pnpm@10 "@deepseek-ai/dsh@$DSH_VERSION"
+          dsh --version
+      - name: Test real isolated profile install, start, remove, reinstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DSH_HOME="$RUNNER_TEMP/aus-dsh-home"
+          export DSH_AGENTS_HOME="$RUNNER_TEMP/aus-agents-home"
+          mkdir -p "$DSH_HOME" "$DSH_AGENTS_HOME"
+          archive="$(npm pack --pack-destination "$RUNNER_TEMP" --silent)"
+          archive="$RUNNER_TEMP/$archive"
+          cd "$RUNNER_TEMP"
+          boot() {
+            dsh web --host 127.0.0.1 --port 37080 --no-open > "$1.log" 2>&1 &
+            pid=$!
+            ready=0
+            for i in {1..60}; do
+              if curl --noproxy '*' -fsS http://127.0.0.1:37080/ >/dev/null 2>&1; then ready=1; break; fi
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            cat "$1.log"
+            test "$ready" = 1
+          }
+          dsh plugin --profile web add "$archive"
+          dsh --profile web --dump-config > config-added.txt
+          grep -F 'agent-useful-skills' config-added.txt
+          boot installed
+          dsh plugin --profile web remove agent-useful-skills
+          dsh --profile web --dump-config > config-removed.txt
+          if grep -F 'agent-useful-skills' config-removed.txt; then exit 1; fi
+          boot removed
+          dsh plugin --profile web add "$archive"
+          dsh --profile web --dump-config > config-remounted.txt
+          grep -F 'agent-useful-skills' config-remounted.txt
+          boot remounted
+          node "$DSH_HOME/profiles/web/node_modules/agent-useful-skills/bin/verify-plugin.mjs"
