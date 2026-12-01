@@ -30,6 +30,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL('.', import.meta.url))
 /** Below every standard root rank — the plugin copy only wins when nothing else provides the skill. */
 export const FALLBACK_RANK = 700
 export const PROVIDER_SOURCE = 'plugin:agent-useful-skills'
+const MANUAL_SKILL_NAMES = new Set(['using-superpowers'])
 
 /** Default skills the bundle registers. Everything else remains in the repo as archived/optional. */
 export const DEFAULT_SKILL_NAMES = JSON.parse(
@@ -101,7 +102,10 @@ async function collectNames(root, found, parser, signal) {
     try {
       const info = await stat(full)
       const path = info.isDirectory() ? join(full, 'SKILL.md') : entry.name.endsWith('.md') ? full : undefined
-      if (path === undefined || !existsSync(path)) continue
+      if (path === undefined) continue
+      // Unlike existsSync, stat distinguishes a missing file from an
+      // inaccessible one. The latter must invalidate the discovery result.
+      if (!(await stat(path)).isFile()) continue
       // Directory names are not skill identities: malformed frontmatter is
       // ignored by DSH, and a valid file may declare a different name.
       const definition = await parser.get({ locator: { path }, provider: name, source: 'custom' }, { signal })
@@ -189,9 +193,9 @@ export class AgentUsefulSkillsProvider extends FileSystemSkillProvider {
     const complete = Array.isArray(output) ? true : output.complete
     const existing = await observeExistingSkills(options.cwd, this.ctx, options.signal)
     const visible = candidates
-      // Manual-only skills in active roots remain user-loadable; archived
-      // skills are outside these roots. The host applies invocation policy.
-      .filter((candidate) => DEFAULT_SKILL_NAMES.includes(candidate.name) || candidate.invocation.modelInvocable === false)
+      // Only explicitly supported manual-only skills remain user-loadable;
+      // the host applies invocation policy.
+      .filter((candidate) => DEFAULT_SKILL_NAMES.includes(candidate.name) || (MANUAL_SKILL_NAMES.has(candidate.name) && candidate.invocation.modelInvocable === false))
       .filter((candidate) => !existing.names.has(candidate.name))
       .map((candidate) => ({
         ...candidate,
