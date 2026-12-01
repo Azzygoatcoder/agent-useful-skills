@@ -41,15 +41,19 @@ jobs:
             pid=$!
             ready=0
             for i in {1..60}; do
-              if curl --noproxy '*' -fsS http://127.0.0.1:37080/ >/dev/null 2>&1; then ready=1; break; fi
+              url="$(grep -oE 'http://127\.0\.0\.1:37080[^[:space:]]*' "$1.log" | head -1 || true)"
+              if [ -n "$url" ] && curl --noproxy '*' -fsSL "$url" >/dev/null 2>&1 && kill -0 "$pid" 2>/dev/null; then ready=1; break; fi
               if ! kill -0 "$pid" 2>/dev/null; then break; fi
               sleep 1
             done
             kill "$pid" 2>/dev/null || true
             wait "$pid" || true
-            cat "$1.log"
+            sed -E 's/token=[^[:space:]]+/token=[redacted]/g' "$1.log"
             test "$ready" = 1
           }
+          # Establish whether the clean upstream host can start before testing the plugin.
+          dsh --profile web --dump-config > config-baseline.txt
+          boot baseline
           dsh plugin --profile web add "$archive"
           dsh --profile web --dump-config > config-added.txt
           grep -F 'agent-useful-skills' config-added.txt
