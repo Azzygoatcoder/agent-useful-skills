@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -228,4 +230,62 @@ test('host packages are optional peers with a reproducible development version',
   assert.equal(pkg.peerDependenciesMeta?.[key]?.optional, true)
   assert.equal(pkg.peerDependencies[key], pkg.engines.dsh)
   assert.equal(pkg.devDependencies[key], '0.2.2-rc.1')
+})
+
+test('unexpected manual-only candidates are not registered', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'aus-manual-contract-'))
+  const savedHome = process.env.DSH_HOME
+  const savedAgents = process.env.DSH_AGENTS_HOME
+  process.env.DSH_HOME = temp
+  process.env.DSH_AGENTS_HOME = join(temp, 'agents')
+  try {
+    t.mock.method(FileSystemSkillProvider.prototype, 'list', async () => [
+      { name: 'using-superpowers', invocation: { modelInvocable: false, userInvocable: true } },
+      { name: 'unexpected-manual', invocation: { modelInvocable: false, userInvocable: true } },
+    ])
+    const out = await new AgentUsefulSkillsProvider(context(), control()).list({ cwd: temp })
+    assert.deepEqual(out.candidates.map((item) => item.name), ['using-superpowers'])
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    if (savedAgents === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = savedAgents
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('inaccessible skill metadata keeps discovery incomplete; missing metadata does not', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'aus-stat-contract-'))
+  const savedHome = process.env.DSH_HOME
+  const savedAgents = process.env.DSH_AGENTS_HOME
+  process.env.DSH_HOME = temp
+  process.env.DSH_AGENTS_HOME = join(temp, 'agents')
+  const directory = join(temp, 'skills', 'storage-analyzer')
+  const path = join(directory, 'SKILL.md')
+  try {
+    await mkdir(directory, { recursive: true })
+    const provider = new AgentUsefulSkillsProvider(context(), control())
+    t.mock.method(FileSystemSkillProvider.prototype, 'list', async () => [{ name: 'storage-analyzer' }])
+    assert.equal((await provider.list({ cwd: temp })).complete, true)
+    const originalStat = fsPromises.stat
+    const mock = t.mock.method(fsPromises, 'stat', async (target, ...args) => {
+      if (target === path) throw Object.assign(new Error('temporarily inaccessible'), { code: 'EACCES' })
+      return originalStat(target, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const output = await provider.list({ cwd: temp })
+      assert.equal(output.complete, false)
+      assert.equal(output.candidates[0].name, 'storage-analyzer')
+    } finally {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    if (savedAgents === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = savedAgents
+    await rm(temp, { recursive: true, force: true })
+  }
 })
