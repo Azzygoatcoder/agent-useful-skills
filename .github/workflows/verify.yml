@@ -35,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Pin Ubuntu 24.04 because ubuntu-latest (26.04) cannot install Python 3.9.
+        os: [ubuntu-24.04, windows-latest]
         # 3.9 = pyproject 声明的 requires-python 下限；3.11 = 本机开发版本。
         # 声明了下限就该被真实检验，否则那个声明没有意义。
         python: ["3.9", "3.11"]
